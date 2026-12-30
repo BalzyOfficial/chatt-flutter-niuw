@@ -66,6 +66,8 @@ jobs:
             printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
           elif [ -f "$SRC/google-services.json" ]; then
             cp "$SRC/google-services.json" android/app/
+          elif [ -f "$GITHUB_WORKSPACE/google-services.json" ]; then
+            cp "$GITHUB_WORKSPACE/google-services.json" android/app/
           else
             echo "::warning::Tidak ada google-services.json: APK dibuat TANPA notifikasi push."
           fi
