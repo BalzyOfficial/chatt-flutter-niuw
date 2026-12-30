@@ -1,0 +1,83 @@
+name: APK Flutter
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['**.zip', '.github/workflows/flutter-apk.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ekstrak source otomatis
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -gt 0 ]; then
+            zip=$(ls -t -- "${zips[@]}" | head -n1)
+            [ ${#zips[@]} -eq 1 ] || { echo "::error::Sisakan satu file zip saja di repo"; exit 1; }
+            mkdir _ekstrak
+            unzip -q "$zip" -d _ekstrak
+          fi
+          skrip=$(find . -path '*/flutter/tool/siapkan.py' -print -quit)
+          [ -n "$skrip" ] || { echo "::error::Folder flutter/ tidak ditemukan. Upload obrol-flutter.zip"; exit 1; }
+          echo "SRC=$(realpath "$(dirname "$skrip")/../..")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.35.7
+          cache: true
+
+      # Kunci debug dibuat otomatis dan disimpan di cache supaya sama di tiap build
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Buat kunci debug kalau belum ada
+        run: |
+          [ -f ~/.android/debug.keystore ] || { mkdir -p ~/.android; keytool -genkeypair -keystore ~/.android/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"; }
+
+      - name: Siapkan proyek Android
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          cd "$SRC/flutter"
+          flutter create --platforms=android --org app.obrol --project-name obrol .
+          rm -rf test
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          elif [ -f "$SRC/google-services.json" ]; then
+            cp "$SRC/google-services.json" android/app/
+          else
+            echo "::warning::Tidak ada google-services.json: APK dibuat TANPA notifikasi push."
+          fi
+          python3 tool/siapkan.py
+          python3 ../native/pasang_ikon.py
+          mkdir -p android/app/src/main/assets/public/vendor
+          curl -fsSL https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js -o android/app/src/main/assets/public/vendor/peerjs.min.js
+
+      - name: Build APK
+        run: |
+          cd "$SRC/flutter"
+          flutter pub get
+          flutter build apk --release --build-number=$(( ${{ github.run_number }} + ${{ vars.VERSION_BASE || 0 }} ))
+          cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/obrol.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obrol-apk
+          path: ${{ runner.temp }}/obrol.apk
