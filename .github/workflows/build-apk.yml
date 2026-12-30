@@ -3,7 +3,7 @@ name: APK Flutter
 on:
   workflow_dispatch:
   push:
-    paths: ['**.zip', '.github/workflows/flutter-apk.yml']
+    paths: ['**.zip', 'ubahan/**', '.github/workflows/*.yml']
 
 permissions:
   contents: read
@@ -23,8 +23,12 @@ jobs:
             [ ${#zips[@]} -eq 1 ] || { echo "::error::Sisakan satu file zip saja di repo"; exit 1; }
             mkdir _ekstrak
             unzip -q "$zip" -d _ekstrak
+            # ubahan/ hanya berlaku untuk zip lama ini; zip baru otomatis mengabaikannya
+            if [ "$(git hash-object "$zip")" = 2e112e6892683708f418a500526b5fc44091acfb ]; then
+              cp -r ubahan/. _ekstrak/
+            fi
           fi
-          skrip=$(find . -path '*/flutter/tool/siapkan.py' -print -quit)
+          skrip=$(find . -path '*/flutter/tool/siapkan.py' -not -path './ubahan/*' -print -quit)
           [ -n "$skrip" ] || { echo "::error::Folder flutter/ tidak ditemukan. Upload obrol-flutter.zip"; exit 1; }
           echo "SRC=$(realpath "$(dirname "$skrip")/../..")" >> "$GITHUB_ENV"
 
@@ -102,16 +106,31 @@ jobs:
           GRADLE
 
       - name: Build APK
+        shell: bash
         run: |
           cd "$SRC/flutter"
-          flutter pub get
+          log="$RUNNER_TEMP/build.log"
+          flutter pub get 2>&1 | tee "$log"
+          # semua error Dart sekaligus, supaya tidak ketahuan satu per satu
+          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee -a "$log" || true
           for coba in 1 2 3; do
-            flutter build apk --release --build-number=$(( ${{ github.run_number }} + ${{ vars.VERSION_BASE || 0 }} )) && break
-            [ $coba -lt 3 ] || exit 1
-            echo "::warning::Build gagal, coba lagi dalam $((coba * 60)) detik"
+            flutter build apk --release --build-number=$(( ${{ github.run_number }} + ${{ vars.VERSION_BASE || 0 }} )) 2>&1 | tee "$RUNNER_TEMP/coba.log" && ok=1 || ok=
+            cat "$RUNNER_TEMP/coba.log" >> "$log"
+            [ -z "$ok" ] || break
+            # diulang hanya kalau gagal unduh; error kode tidak akan sembuh sendiri
+            grep -qE "429|Could not (GET|HEAD|download)|Connection (reset|timed out)" "$RUNNER_TEMP/coba.log" && [ $coba -lt 3 ] || exit 1
+            echo "::warning::Unduhan gagal, coba lagi dalam $((coba * 60)) detik"
             sleep $((coba * 60))
           done
           cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/obrol.apk"
+
+      - name: Simpan log kalau gagal
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-build
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
