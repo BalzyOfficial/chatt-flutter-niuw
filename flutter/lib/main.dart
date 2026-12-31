@@ -14,9 +14,11 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'auth_ui.dart';
+import 'chat_ui.dart';
 import 'data.dart';
 import 'media_ui.dart';
 import 'native_ui.dart';
+import 'search_ui.dart';
 import 'shim.dart';
 
 // Web tertanam di APK (android assets), disajikan lewat https lokal.
@@ -90,6 +92,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   String last = '';
   bool forceWeb = false;
   String? chat;
+  int? jumpTo;
   int tab = 0;
   Timer? timer;
 
@@ -102,10 +105,20 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(toast)));
     }
     if (state['page'] == 'web' && next['page'] == 'home') data.reloadSoon();
+    // panggilan tidak boleh tertutup foto, video, atau pencarian
+    if (next['call'] == true && state['call'] != true) navigator.currentState?.popUntil((r) => r.isFirst);
+    // web membuka chat sendiri (notifikasi diketuk): tampilkan di layar baru
+    final room = next['room'] as String? ?? '';
+    final opened = !forceWeb && next['page'] == 'home' && room.isNotEmpty && room != state['room'] && room != chat;
     setState(() {
       state = next;
       last = raw;
     });
+    if (opened) {
+      navigator.currentState?.popUntil((r) => r.isFirst);
+      openChat(room);
+      leaveWebRoom();
+    }
   }
 
   Future<dynamic> call(String body, [Map<String, dynamic> args = const {}]) async =>
@@ -116,8 +129,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     await refresh();
   }
 
-  void openChat(String id) {
-    setState(() => chat = id);
+  void openChat(String id, [int? jump]) {
+    setState(() {
+      chat = id;
+      jumpTo = jump;
+    });
     clearNotif(id);
   }
 
@@ -190,6 +206,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     openChat(id);
   }
 
+  Future<void> search() async {
+    final result = await Navigator.push<Object>(context, MaterialPageRoute(builder: (_) => SearchPage(data)));
+    if (!mounted) return;
+    if (result is String) openChat(result);
+    if (result is Map) openChat(data.partner(result.cast<String, dynamic>()), result['id'] as int);
+  }
+
   void selectTab(int i) {
     setState(() => tab = i);
     run("document.querySelector('nav button[data-t=\"${tabs[i]}\"]')?.click()");
@@ -235,7 +258,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (forceWeb) return leaveWeb();
     // layar web yang sedang terbuka (panggilan, dialog, halaman) ditangani web sendiri
     if (state['page'] == 'web') return run("window.__capEvent?.('App','backButton',{})");
-    if (chat != null) return closeChat();
+    if (chat != null) {
+      if (chatBack?.call() != true) closeChat();
+      return;
+    }
     if (tab != 0) return selectTab(0);
     await SystemNavigator.pop();
   }
@@ -388,6 +414,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                           tab: tab,
                           onTab: selectTab,
                           openChat: openChat,
+                          search: search,
                           newChat: newChat,
                           run: run,
                           call: call,
@@ -397,6 +424,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                           key: ValueKey(chat),
                           data: data,
                           id: chat!,
+                          jumpTo: jumpTo,
+                          openChat: openChat,
                           close: closeChat,
                           openWeb: ([String? button]) => openWeb(chat!, button),
                           run: run,

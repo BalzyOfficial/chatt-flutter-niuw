@@ -33,6 +33,7 @@ public class MainActivity extends FlutterActivity {
             String plugin = c.argument("plugin"), method = c.argument("method"), args = c.argument("args");
             if ("PushNotifications".equals(plugin)) push(method, result);
             else if ("App".equals(plugin)) info(result);
+            else if ("Buka".equals(plugin)) open(args, result);
             else run(plugins.get(plugin), method, args, result);
         });
     }
@@ -60,6 +61,23 @@ public class MainActivity extends FlutterActivity {
                 runOnUiThread(() -> result.error("gagal", String.valueOf(e), null));
             }
         });
+    }
+
+    // buka dokumen yang sudah diunduh dengan aplikasi lain
+    private void open(String args, MethodChannel.Result result) {
+        try {
+            java.io.File file = new java.io.File(new JSObject(args).getString("path"));
+            android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+            String name = file.getName();
+            String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT);
+            String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            startActivity(new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, mime == null ? "*/*" : mime)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            result.success("{}");
+        } catch (Exception e) {
+            result.error("gagal", String.valueOf(e), null);
+        }
     }
 
     private void info(MethodChannel.Result result) {

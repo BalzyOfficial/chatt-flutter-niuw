@@ -67,7 +67,8 @@ class Data extends ChangeNotifier {
   final Map<int, Json> messages = {};
   final Map<String, Json> profiles = {}, groups = {}, prefs = {}, contacts = {};
   final Map<String, int> groupRead = {};
-  final Set<int> hidden = {};
+  final Set<int> hidden = {}, starred = {};
+  final Set<String> allLoaded = {}; // chat yang pesan lamanya sudah habis
   final Map<String, bool> stories = {}; // user_id -> sudah dilihat semua
   final Map<String, Future<String>> _urls = {};
   RealtimeChannel? _channel;
@@ -137,6 +138,7 @@ class Data extends ChangeNotifier {
         sb.from('hidden_messages').select('message_id'),
         sb.from('stories').select('id, user_id').gt('created_at', since),
         sb.from('story_views').select('story_id').eq('user_id', me),
+        sb.from('starred_messages').select('message_id'),
       ]);
       List<Json> rows(int i) => List<Json>.from(r[i] as List);
       final list = rows(0);
@@ -163,6 +165,9 @@ class Data extends ChangeNotifier {
       hidden
         ..clear()
         ..addAll(rows(5).map((h) => h['message_id'] as int));
+      starred
+        ..clear()
+        ..addAll(rows(8).map((s) => s['message_id'] as int));
       final seen = rows(7).map((v) => v['story_id']).toSet();
       stories.clear();
       for (final s in rows(6)) {
@@ -283,12 +288,13 @@ class Data extends ChangeNotifier {
   }
 
   /// Kirim pesan. Melempar pesan kesalahan berbahasa Indonesia kalau gagal.
-  Future<void> send(String to, String type, String body) async {
+  /// [extra] untuk kolom tambahan: reply_to, file_name, forwarded, preview.
+  Future<void> send(String to, String type, String body, [Json extra = const {}]) async {
     final Json row;
     try {
       row = await sb
           .from('messages')
-          .insert({groups.containsKey(to) ? 'group_id' : 'receiver': to, 'type': type, 'body': body})
+          .insert({groups.containsKey(to) ? 'group_id' : 'receiver': to, 'type': type, 'body': body, ...extra})
           .select()
           .single();
     } on PostgrestException catch (e) {
@@ -301,16 +307,174 @@ class Data extends ChangeNotifier {
     unawaited(sb.functions.invoke('push', body: {'id': row['id']}).then<void>((_) {}, onError: (_) {}));
   }
 
-  Future<void> upload(String to, String type, Uint8List bytes, String mime) async {
+  Future<String> _store(String folder, Uint8List bytes, String mime) async {
     if (bytes.length > 25 * 1024 * 1024) throw 'Ukuran file lebih dari 25 MB.';
-    final path = '$me/$to/${uuid()}';
+    final path = '$me/$folder/${uuid()}';
     try {
       await sb.storage.from('media').uploadBinary(path, bytes, fileOptions: FileOptions(contentType: mime));
     } catch (_) {
       throw 'Gagal mengunggah. Periksa internet.';
     }
-    await send(to, type, path);
+    return path;
   }
+
+  Future<void> upload(String to, String type, Uint8List bytes, String mime, [Json extra = const {}]) async =>
+      send(to, type, await _store(to, bytes, mime), extra);
+
+  /// Salin berkas di server ke folder tujuan (penerima hanya boleh membaca foldernya sendiri).
+  Future<String> _copy(String from, String to) async {
+    final path = '$me/$to/${uuid()}';
+    try {
+      await sb.storage.from('media').copy(from, path);
+    } catch (_) {
+      throw 'Berkas tidak bisa disalin.';
+    }
+    return path;
+  }
+
+  static bool hasFile(Json m) =>
+      const ['image', 'video', 'audio', 'file'].contains(m['type']) ||
+      (m['type'] == 'sticker' && (m['body'] as String).contains('/'));
+
+  Future<void> forward(Json m, String to) async {
+    var body = m['body'] as String;
+    if (hasFile(m)) body = await _copy(body, to);
+    await send(to, m['type'] as String, body, {
+      'forwarded': true,
+      if (m['file_name'] != null) 'file_name': m['file_name'],
+      if (m['preview'] != null) 'preview': m['preview'],
+    });
+  }
+
+  /// Ambil ulang satu pesan setelah diubah lewat rpc (tanpa menunggu realtime).
+  Future<void> _refetch(int id) async {
+    try {
+      final row = await sb.from('messages').select().eq('id', id).maybeSingle();
+      if (row != null) await _put(row);
+    } catch (_) {}
+  }
+
+  Future<void> _rpc(int id, String fn, Json params) async {
+    try {
+      await sb.rpc(fn, params: params);
+    } on PostgrestException catch (e) {
+      throw e.message;
+    } catch (_) {
+      throw 'Gagal. Periksa internet.';
+    }
+    await _refetch(id);
+  }
+
+  Future<void> react(int id, String name) => _rpc(id, 'react', {'mid': id, 'emoji': name});
+
+  Future<void> edit(int id, String text) => _rpc(id, 'edit_message', {'mid': id, 'new_body': text});
+
+  Future<void> deleteForAll(Json m) async {
+    final file = hasFile(m) || m['view_once'] == true ? m['body'] as String : null;
+    await _rpc(m['id'] as int, 'delete_message', {'mid': m['id']});
+    if (file != null) {
+      try {
+        await sb.storage.from('media').remove([file]);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> deleteForMe(int id) async {
+    try {
+      await sb.from('hidden_messages').upsert({'message_id': id}, ignoreDuplicates: true);
+    } catch (_) {
+      throw 'Gagal menghapus. Periksa internet.';
+    }
+    hidden.add(id);
+    _changed();
+  }
+
+  Future<void> star(int id, bool on) async {
+    try {
+      if (on) {
+        await sb.from('starred_messages').upsert({'owner': me, 'message_id': id},
+            onConflict: 'owner,message_id', ignoreDuplicates: true);
+      } else {
+        await sb.from('starred_messages').delete().eq('owner', me).eq('message_id', id);
+      }
+    } catch (_) {
+      throw 'Gagal menyimpan bintang.';
+    }
+    on ? starred.add(id) : starred.remove(id);
+    _changed();
+  }
+
+  PostgrestFilterBuilder<List<Json>> _inChat(String id) {
+    final q = sb.from('messages').select();
+    return groups.containsKey(id)
+        ? q.eq('group_id', id)
+        : q.isFilter('group_id', null).or('and(sender.eq.$me,receiver.eq.$id),and(sender.eq.$id,receiver.eq.$me)');
+  }
+
+  Future<void> _add(List<Json> rows) async {
+    for (final m in rows) {
+      messages[m['id'] as int] = m;
+    }
+    await _loadProfiles({for (final m in rows) m['sender'] as String});
+    _changed();
+  }
+
+  /// Muat 50 pesan yang lebih lama.
+  Future<void> loadOlder(String id) async {
+    final list = chat(id);
+    var q = _inChat(id);
+    if (list.isNotEmpty) q = q.lt('id', list.last['id'] as int);
+    final rows = await q.order('id', ascending: false).limit(50);
+    if (rows.length < 50) allLoaded.add(id);
+    await _add(rows);
+  }
+
+  /// Pastikan semua pesan dari [target] sampai yang terbaru sudah termuat.
+  Future<void> loadUntil(String id, int target) async {
+    final list = chat(id);
+    if (list.isNotEmpty && (list.last['id'] as int) <= target) return;
+    final end = list.isEmpty ? null : list.last['id'] as int;
+    final older = await _inChat(id).lte('id', target).order('id', ascending: false).limit(20);
+    var from = target;
+    final rows = <Json>[...older];
+    for (var page = 0; page < 20; page++) {
+      var q = _inChat(id).gt('id', from);
+      if (end != null) q = q.lt('id', end);
+      final next = await q.order('id', ascending: true).limit(500);
+      rows.addAll(next);
+      if (next.length < 500) break;
+      from = next.last['id'] as int;
+    }
+    await _add(rows);
+  }
+
+  /// Cari teks dan nama dokumen, di satu chat atau semuanya.
+  Future<List<Json>> search(String text, [String? id]) async {
+    final like = '%${text.replaceAllMapped(RegExp(r'[\\%_]'), (m) => '\\${m[0]}')}%';
+    Future<List<Json>> find(String column, String type) {
+      final q = id == null ? sb.from('messages').select() : _inChat(id);
+      return q.eq('type', type).isFilter('deleted_at', null).ilike(column, like).order('id', ascending: false).limit(30);
+    }
+
+    final r = await Future.wait([find('body', 'text'), find('file_name', 'file')]);
+    final found = [...r[0], ...r[1]].where((m) => !hidden.contains(m['id'])).toList()
+      ..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
+    await _loadProfiles({for (final m in found) ...[m['sender'] as String, partner(m)]});
+    return found;
+  }
+
+  /// Stiker buatan sendiri: path di penyimpanan.
+  Future<List<String>> ownStickers() async {
+    final files = await sb.storage.from('media').list(path: '$me/sticker');
+    return [for (final f in files) if (!f.name.startsWith('.')) '$me/sticker/${f.name}'];
+  }
+
+  Future<void> addSticker(Uint8List bytes, String mime) => _store('sticker', bytes, mime);
+
+  Future<void> removeSticker(String path) => sb.storage.from('media').remove([path]);
+
+  Future<void> sendOwnSticker(String to, String path, [Json extra = const {}]) async =>
+      send(to, 'sticker', await _copy(path, to), extra);
 
   /// Cari pengguna untuk chat baru.
   Future<String?> findUser(String username) async {
