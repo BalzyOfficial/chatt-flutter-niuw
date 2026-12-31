@@ -400,7 +400,11 @@ class Data extends ChangeNotifier {
     } catch (_) {
       throw 'Gagal menyimpan bintang.';
     }
-    on ? starred.add(id) : starred.remove(id);
+    if (on) {
+      starred.add(id);
+    } else {
+      starred.remove(id);
+    }
     _changed();
   }
 
