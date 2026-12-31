@@ -2,7 +2,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -16,7 +15,7 @@ SupabaseClient get sb => Supabase.instance.client;
 
 Future<void> initSupabase() => Supabase.initialize(
     url: supabaseUrl,
-    anonKey: supabaseKey,
+    publishableKey: supabaseKey,
     // sama dengan web: tautan email harus bisa dibuka di browser mana pun
     authOptions: const FlutterAuthClientOptions(authFlowType: AuthFlowType.implicit));
 

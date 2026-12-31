@@ -189,7 +189,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   void selectTab(int i) {
     setState(() => tab = i);
-    run("document.querySelector('nav button[data-t=\\"${tabs[i]}\\"]')?.click()");
+    run("document.querySelector('nav button[data-t=\"${tabs[i]}\"]')?.click()");
   }
 
   Future<void> logout() async {
