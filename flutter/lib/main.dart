@@ -101,6 +101,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (toast.isNotEmpty && toast != state['toast'] && next['page'] == 'home' && !forceWeb) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(toast)));
     }
+    if (state['page'] == 'web' && next['page'] == 'home') data.reloadSoon();
     setState(() {
       state = next;
       last = raw;
@@ -139,6 +140,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void leaveWeb() {
     setState(() => forceWeb = false);
     leaveWebRoom();
+    // kontak, sematan, dan "hapus untuk saya" tidak disiarkan realtime
+    data.reloadSoon();
   }
 
   Future<void> openWeb(String id, [String? button]) async {

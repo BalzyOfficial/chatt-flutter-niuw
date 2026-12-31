@@ -172,6 +172,8 @@ class Data extends ChangeNotifier {
       for (final m in list) {
         messages[m['id'] as int] = m;
       }
+      // sudah keluar atau dikeluarkan dari grup: buang pesannya
+      messages.removeWhere((_, m) => m['group_id'] != null && !groups.containsKey(m['group_id']));
       await _loadProfiles({
         for (final m in messages.values) ...[m['sender'] as String, partner(m)],
         ...contacts.keys,
