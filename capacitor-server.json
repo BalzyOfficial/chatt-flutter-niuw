@@ -1,0 +1,6 @@
+{
+  "server": {
+    "url": "https://chat-oborlan.netlify.app/",
+    "errorPath": "offline.html"
+  }
+}

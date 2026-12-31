@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Empat Sejajar - Obrol</title>
+<style>
+:root{--bg:#f3f7f6;--ink:#10262b;--papan:#0f6b73;--lubang:#f3f7f6;--a:#e8453c;--b:#f5b700;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0d191c;--ink:#e6f0ef;--lubang:#0d191c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;text-align:center}
+main{max-width:440px;margin:auto;padding:calc(env(safe-area-inset-top) + 16px) 14px calc(env(safe-area-inset-bottom) + 16px);display:flex;flex-direction:column;gap:12px}
+[hidden]{display:none!important}
+h1{margin:0;font-size:26px}
+input,button,a.t{font:inherit;padding:12px 16px;border-radius:12px;border:2px solid var(--papan);background:transparent;color:var(--ink);text-decoration:none}
+button.u{background:var(--papan);color:#fff;font-weight:700}
+button:disabled{opacity:.5}
+#awal{display:flex;flex-direction:column;gap:10px}
+#papan{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;background:var(--papan);padding:8px;border-radius:16px}
+#papan button{aspect-ratio:1;padding:0;border:0;border-radius:50%;background:var(--lubang);opacity:1}
+#papan button.p0{background:var(--a)}#papan button.p1{background:var(--b)}
+#papan button.g{box-shadow:0 0 0 4px #fff}
+#papan.kotak{grid-template-columns:repeat(5,14px 1fr) 14px;grid-template-rows:repeat(5,14px 1fr) 14px;gap:0;aspect-ratio:1;background:transparent;padding:0}
+#papan.kotak>*{aspect-ratio:auto;border-radius:4px;box-shadow:none}
+#papan.kotak i{background:var(--papan);border-radius:50%}
+#papan.kotak button{background:rgba(128,128,128,.25);border:2px solid var(--bg)}
+#papan.kotak div{display:grid;place-items:center;font-weight:800;font-size:22px;color:#10262b}
+#papan.kotak .p0{background:var(--a)}#papan.kotak .p1{background:var(--b)}
+#papan.ular{display:block;padding:5px;background:linear-gradient(135deg,#a0622d,#6b3f1d);box-shadow:0 8px 20px #0005}
+#papan.ular svg{display:block;width:100%;border-radius:8px}
+#dadu{width:64px;height:64px;margin:auto;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);padding:8px;background:#fff;border-radius:14px;box-shadow:0 4px 0 #bbb,0 6px 12px #0004}
+#dadu i{width:11px;height:11px;border-radius:50%;place-self:center}#dadu i.t{background:#c1121f}
+.baris{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+#info{font-weight:800;font-size:20px;min-height:28px}
+</style>
+</head>
+<body>
+<main>
+<h1>Empat Sejajar</h1>
+<form id="awal">
+  <span>Sejajarkan 4 bulatan sebelum lawanmu. Tidak perlu akun atau APK.</span>
+  <input id="nama" maxlength="20" placeholder="Namamu" required>
+  <button class="u">Masuk main</button>
+</form>
+<div id="ruang" hidden style="display:flex;flex-direction:column;gap:12px">
+  <div id="siapa"></div>
+  <div id="info" aria-live="polite">Menghubungkan…</div>
+  <div id="papan"></div>
+  <div class="baris">
+    <button id="mic" type="button">Onmic</button>
+    <button id="lagi" type="button" class="u" hidden>Main lagi</button>
+  </div>
+  <div class="baris">
+    <button id="bagi" type="button">Undang teman</button>
+    <a id="wa" class="t" target="_blank" rel="noopener">Kirim lewat WhatsApp</a>
+  </div>
+</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="config.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const [awalKode = '', jenis] = location.hash.slice(1).split('-');
+const kode = awalKode.replace(/[^a-z0-9]/g, '') || Math.random().toString(36).slice(2, 14);
+const KOTAK = jenis === 'kotak', ULAR = jenis === 'ular', judul = KOTAK ? 'Kotak-kotak' : ULAR ? 'Ular Tangga' : 'Empat Sejajar';
+if (ULAR) document.querySelector('#awal span').textContent = 'Kocok dadu bergantian, naik tangga, awas ular. Sampai 100 duluan menang.';
+document.title = judul + ' - Obrol';
+document.querySelector('h1').textContent = judul;
+if (KOTAK) document.querySelector('#awal span').textContent = 'Tarik garis bergantian. Yang menutup kotak dapat poin dan jalan lagi. Tidak perlu akun atau APK.';
+const ekor = kode + (KOTAK ? '-kotak' : ULAR ? '-ular' : '');
+history.replaceState(null, '', location.pathname + location.search + '#' + ekor);
+const link = new URL('main.html#' + ekor, window.WEB_URL_OBROL || location.href).href;
+const saya = Math.random().toString(36).slice(2), sejak = Date.now();
+let gerakPion, dadu = 0, ch, nama, S = null, peer = null, mic = null, dihadiahi = null;
+const panggilan = new Set();
+
+const orang = () => Object.entries(ch.presenceState()).map(([k, v]) => ({ k, ...v.at(-1) }))
+  .sort((a, b) => a.sejak - b.sejak || (a.k < b.k ? -1 : 1));
+const tuan = () => orang()[0]?.k === saya;
+const siar = (event, payload) => ch.send({ type: 'broadcast', event, payload });
+const lacak = () => ch.track({ sejak, nama, pid: peer?.id || null });
+const baru = (p, n) => ({ v: (S?.v || 0) + 1, id: Math.random().toString(36).slice(2), n, p, b: Array(KOTAK ? 121 : 42).fill(-1), g: n % 2, w: null, garis: [], pos: [0, 0], dadu: 0, kejadian: '' });
+
+function garisMenang(b, i) {
+  const r = Math.floor(i / 7), c = i % 7;
+  for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+    const g = [i];
+    for (const arah of [1, -1])
+      for (let k = 1; k < 4; k++) {
+        const y = r + dr * k * arah, x = c + dc * k * arah;
+        if (y < 0 || y > 5 || x < 0 || x > 6 || b[y * 7 + x] !== b[i]) break;
+        g.push(y * 7 + x);
+      }
+    if (g.length >= 4) return g;
+  }
+  return null;
+}
+// Kotak-kotak: petak 11x11; baris+kolom ganjil = garis, keduanya ganjil = kotak
+const adalahGaris = i => (Math.floor(i / 11) + i % 11) % 2 === 1;
+const SEMUA_KOTAK = [];
+for (let r = 1; r < 11; r += 2) for (let c = 1; c < 11; c += 2) SEMUA_KOTAK.push(r * 11 + c);
+const skor = (b, p) => SEMUA_KOTAK.filter(i => b[i] === p).length;
+function tarik(s, i) {
+  if (!Number.isInteger(i) || i < 0 || i > 120 || !adalahGaris(i) || s.b[i] !== -1) return false;
+  s.b[i] = s.g;
+  let dapat = false;
+  for (const k of SEMUA_KOTAK)
+    if (s.b[k] === -1 && [k - 11, k + 11, k - 1, k + 1].every(e => s.b[e] >= 0)) { s.b[k] = s.g; dapat = true; }
+  if (SEMUA_KOTAK.every(k => s.b[k] >= 0)) s.w = skor(s.b, 0) > skor(s.b, 1) ? 0 : 1;
+  else if (!dapat) s.g = 1 - s.g;
+  return true;
+}
+// Ular Tangga: petak awal -> petak tujuan
+const LONCAT = { 4: 25, 13: 46, 33: 49, 42: 63, 50: 69, 62: 81, 74: 92, 27: 5, 40: 3, 54: 31, 66: 45, 89: 53, 95: 75, 99: 41 };
+function kocok(s, d) {
+  s.dadu = d;
+  let p = s.pos[s.g] + d;
+  s.kejadian = '';
+  if (p > 100) p = s.pos[s.g];
+  else if (LONCAT[p]) { s.kejadian = LONCAT[p] > p ? 'Naik tangga!' : 'Kena ular!'; p = LONCAT[p]; }
+  s.pos[s.g] = p;
+  if (p === 100) s.w = s.g;
+  else if (d !== 6) s.g = 1 - s.g;
+}
+// hanya tuan rumah yang mengubah papan
+function jatuh({ k, kol }) {
+  if (!tuan() || !S || S.w !== null || S.p[S.g] !== k || !Number.isInteger(kol) || (!KOTAK && (kol < 0 || kol > 6))) return;
+  const s = structuredClone(S);
+  if (ULAR) { kocok(s, 1 + Math.floor(Math.random() * 6)); s.v++; S = s; siar('papan', S); gambar(); return; }
+  if (KOTAK) {
+    if (tarik(s, kol)) { s.v++; S = s; siar('papan', S); gambar(); }
+    return;
+  }
+  let r = 5;
+  while (r >= 0 && s.b[r * 7 + kol] !== -1) r--;
+  if (r < 0) return;
+  const i = r * 7 + kol;
+  s.b[i] = s.g;
+  const g = garisMenang(s.b, i);
+  if (g) { s.w = s.g; s.garis = g; }
+  else if (!s.b.includes(-1)) s.w = -1;
+  else s.g = 1 - s.g;
+  s.v++;
+  S = s;
+  siar('papan', S);
+  gambar();
+}
+function gambar() {
+  const o = orang(), aku = S ? S.p.indexOf(saya) : -1, lengkap = o.length > 1;
+  $('siapa').textContent = o.slice(0, 2).map(x => {
+    const n = S ? S.p.indexOf(x.k) : -1;
+    return `${n === 0 ? '🔴' : n === 1 ? '🟡' : '⚪'} ${String(x.nama).slice(0, 20)}${KOTAK && S && n >= 0 ? ' ' + skor(S.b, n) : ''}${x.pid ? ' 🎙️' : ''}`;
+  }).join('  vs  ');
+  $('info').textContent = !lengkap ? 'Menunggu teman. Kirim undangannya.'
+    : !S ? 'Menyiapkan papan…'
+    : aku < 0 ? 'Ruang penuh, kamu menonton.'
+    : S.w === null ? (S.g === aku ? 'Giliranmu' : 'Giliran lawan')
+    : S.w === -1 ? 'Seri' : S.w === aku ? 'Kamu menang!' : 'Kamu kalah';
+  if (ULAR) {
+    [0, 1].forEach(i => gerakPion(i, S?.pos[i] || 0, S?.dadu || 0));
+    // dadu bertitik
+    const titikDadu = [[4], [0, 8], [0, 4, 8], [0, 2, 6, 8], [0, 2, 4, 6, 8], [0, 2, 3, 5, 6, 8]][(S?.dadu || 1) - 1];
+    $('dadu').innerHTML = Array.from({ length: 9 }, (_, i) => `<i${titikDadu.includes(i) ? ' class="t"' : ''}></i>`).join('');
+    if (S && dadu !== S.v) { dadu = S.v; if (S.dadu) $('dadu').animate([{ transform: 'rotate(0) scale(1.3)' }, { transform: 'rotate(360deg) scale(1)' }], 450); }
+    $('kocok').hidden = !S || S.w !== null || aku !== S.g || !lengkap;
+    if (S?.dadu) $('info').textContent += ` · ${S.kejadian || 'dadu ' + S.dadu}`;
+    $('awalan').textContent = S ? `Di luar papan: ${S.pos[0] ? '' : '🔴'}${S.pos[1] ? '' : '🟡'}` : '';
+  } else [...$('papan').children].forEach((d, i) => {
+    if (d.tagName === 'I') return;
+    d.className = S && S.b[i] >= 0 ? 'p' + S.b[i] : '';
+    if (S?.garis.includes(i)) d.classList.add('g');
+  });
+  $('lagi').hidden = !S || S.w === null || aku < 0 || !lengkap;
+  // hadiah koin diberikan oleh aplikasi Obrol bila halaman dibuka di dalamnya
+  if (S && S.w !== null && aku >= 0 && dihadiahi !== S.id && parent !== window) {
+    dihadiahi = S.id;
+    parent.postMessage({ empat: S.w === aku ? 'menang' : 'main' }, location.origin);
+  }
+}
+function sinkron() {
+  const dua = orang().slice(0, 2).map(x => x.k);
+  if (tuan() && dua.length === 2) {
+    if (!S || !dua.every(k => S.p.includes(k))) S = baru(dua, 0);
+    siar('papan', S);
+  }
+  if (peer?.id) for (const x of orang())
+    if (x.pid && x.pid < peer.id && !panggilan.has(x.pid)) putar(peer.call(x.pid, mic));
+  gambar();
+}
+function putar(c) {
+  if (!c) return;
+  panggilan.add(c.peer);
+  const a = new Audio();
+  c.on('stream', s => { a.srcObject = s; a.play().catch(() => {}); });
+  c.on('close', () => { a.srcObject = null; panggilan.delete(c.peer); });
+}
+let meminta = false;
+$('mic').onclick = async () => {
+  if (meminta) return;
+  if (peer) {
+    mic.getTracks().forEach(t => t.stop());
+    peer.destroy(); peer = null; panggilan.clear();
+    $('mic').textContent = 'Onmic';
+  } else {
+    meminta = true;
+    try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch { $('info').textContent = 'Izinkan mikrofon, atau buka tautan di Chrome/Safari.'; return; }
+    finally { meminta = false; }
+    const p = peer = new Peer();
+    p.on('open', () => { if (peer === p) { lacak(); sinkron(); } });
+    p.on('call', c => { putar(c); c.answer(mic); });
+    $('mic').textContent = 'Matikan mic';
+  }
+  lacak();
+};
+if (ULAR) {
+  $('papan').className = 'ular';
+  // papan bergambar (SVG, lebar 100 x 100)
+  const pusat = n => { const r = Math.floor((n - 1) / 10), k = (n - 1) % 10; return [(r % 2 ? 9 - k : k) * 10 + 5, (9 - r) * 10 + 5]; };
+  const bentuk = (tag, isi) => `<${tag} ${Object.entries(isi).map(([a, v]) => `${a}="${v}"`).join(' ')}/>`;
+  const bulat = (cx, cy, r, fill) => bentuk('circle', { cx, cy, r, fill });
+  const garis = (x1, y1, x2, y2, stroke, w) => bentuk('line', { x1, y1, x2, y2, stroke, 'stroke-width': w, 'stroke-linecap': 'round' });
+  const WARNA = ['#ffe08a', '#fff6df', '#ffb4a2', '#fff6df', '#a8e6cf', '#fff6df', '#a9d6f5', '#fff6df'];
+  let isi = '';
+  for (let n = 1; n <= 100; n++) {
+    const [x, y] = pusat(n);
+    isi += bentuk('rect', { x: x - 5, y: y - 5, width: 10, height: 10, fill: WARNA[(n + Math.floor((n - 1) / 10)) % 8], stroke: '#c9a227', 'stroke-width': .2 });
+    isi += `<text x="${x - 4.3}" y="${y - 1.8}" font-size="2.8" font-weight="800" fill="#5a3b12">${n}</text>`;
+  }
+  isi += '<text x="5" y="99" font-size="2.6" font-weight="900" text-anchor="middle" fill="#c1121f">MULAI</text><text x="5" y="9" font-size="6" text-anchor="middle">🏆</text>';
+  for (const [a, b] of Object.entries(LONCAT).filter(([a, b]) => b > +a)) { // tangga kayu
+    const [x1, y1] = pusat(+a), [x2, y2] = pusat(b), p = Math.hypot(x2 - x1, y2 - y1), ox = -(y2 - y1) / p * 2.2, oy = (x2 - x1) / p * 2.2;
+    for (const s of [1, -1]) isi += garis(x1 + ox * s + .6, y1 + oy * s + .8, x2 + ox * s + .6, y2 + oy * s + .8, '#0004', 1.3);
+    for (let t = 3; t < p - 1; t += 3.6) {
+      const x = x1 + (x2 - x1) * t / p, y = y1 + (y2 - y1) * t / p;
+      isi += garis(x - ox, y - oy, x + ox, y + oy, '#8a5a2b', 1) + garis(x - ox, y - oy - .3, x + ox, y + oy - .3, '#d9a05b', .35);
+    }
+    for (const s of [1, -1]) {
+      isi += garis(x1 + ox * s, y1 + oy * s, x2 + ox * s, y2 + oy * s, '#6b3f1d', 1.4) + garis(x1 + ox * s, y1 + oy * s, x2 + ox * s, y2 + oy * s, '#c68642', .6);
+      isi += bulat(x1 + ox * s, y1 + oy * s, .9, '#4a2a10') + bulat(x2 + ox * s, y2 + oy * s, .9, '#4a2a10');
+    }
+  }
+  const KULIT = [['#2e9e4f', '#f7d046'], ['#d1495b', '#ffd6a5'], ['#7b4ab8', '#c7f464'], ['#e07a1f', '#3d2b1f'], ['#1d7ea8', '#e8f1f2']];
+  Object.entries(LONCAT).filter(([a, b]) => b < +a).forEach(([a, b], i) => { // ular: badan meliuk, makin ke ekor makin kecil
+    const [x1, y1] = pusat(+a), [x2, y2] = pusat(b), p = Math.hypot(x2 - x1, y2 - y1), nx = -(y2 - y1) / p, ny = (x2 - x1) / p;
+    const [badan, corak] = KULIT[i % 5], N = Math.ceil(p * 2.2);
+    const titik = t => { const g = Math.sin(t * Math.PI * 3) * 3.2 * Math.sin(t * Math.PI); return [x1 + (x2 - x1) * t + nx * g, y1 + (y2 - y1) * t + ny * g]; };
+    let bayang = '', tubuh = '', sisik = '';
+    for (let k = N; k >= 0; k--) {
+      const t = k / N, [x, y] = titik(t), r = 2.1 - t * 1.75;
+      bayang += bulat(x + .8, y + 1, r, '#0003');
+      tubuh += bulat(x, y, r + .25, '#1b1b1b');
+      sisik += bulat(x, y, r, badan) + (k % 5 === 2 ? bulat(x, y, r * .55, corak) : '') + bulat(x - r * .3, y - r * .35, r * .22, '#ffffff66');
+    }
+    const [ux, uy] = titik(.04), arah = Math.atan2(y1 - uy, x1 - ux) * 180 / Math.PI;
+    isi += bayang + tubuh + sisik + `<g transform="translate(${x1} ${y1}) rotate(${arah})">
+<path d="M3.5 0H6.2M6.2 0l1.3-1M6.2 0l1.3 1" stroke="#e5143b" stroke-width=".55" fill="none" stroke-linecap="round"/>
+<ellipse cx="1" rx="3.6" ry="2.8" fill="${badan}" stroke="#1b1b1b" stroke-width=".3"/>
+${bulat(1.6, -1.35, 1, '#fff') + bulat(1.6, 1.35, 1, '#fff') + bulat(2, -1.35, .5, '#111') + bulat(2, 1.35, .5, '#111') + bulat(4, -.6, .25, '#111') + bulat(4, .6, .25, '#111')}</g>`;
+  });
+  ['#e63946', '#ffbe0b'].forEach((w, i) => isi += `<g id="pion${i}" style="transition:transform .18s">
+<ellipse cy="3" rx="3" ry="1.1" fill="#0005"/><path d="M-2.8 3Q0 -3 2.8 3Z" fill="${w}" stroke="#222" stroke-width=".4"/>${bentuk('circle', { cy: -1.8, r: 2, fill: w, stroke: '#222', 'stroke-width': .4 }) + bulat(-.7, -2.5, .6, '#fff9')}</g>`);
+  $('papan').innerHTML = `<svg viewBox="0 0 100 100" role="img" aria-label="Papan ular tangga">${isi}</svg>`;
+  // pion melangkah satu petak demi satu petak, lalu meluncur di ular atau tangga
+  const posisi = [0, 0], antre = [[], []];
+  const letak = (i, n) => { const [x, y] = n ? pusat(n) : [3 + i * 5, 96]; $('pion' + i).setAttribute('style', `transition:transform .18s;transform:translate(${x + (n ? i * 3 - 1.5 : 0)}px,${y}px)`); };
+  letak(0, 0); letak(1, 0);
+  gerakPion = (i, tuju, dadu) => {
+    if (posisi[i] === tuju) return;
+    const awal = posisi[i];
+    posisi[i] = tuju;
+    const langkah = [];
+    if (tuju && awal + dadu <= 100) for (let n = awal + 1; n <= awal + dadu; n++) langkah.push(n);
+    if (langkah.at(-1) !== tuju) langkah.push(tuju);
+    antre[i].forEach(clearTimeout);
+    antre[i] = langkah.map((n, k) => setTimeout(() => letak(i, n), k * 190));
+  };
+  $('papan').insertAdjacentHTML('afterend', '<div id="awalan" hidden></div><div id="dadu"></div><button id="kocok" type="button" class="u" hidden>🎲 Kocok dadu</button>');
+  $('kocok').onclick = () => siar('jatuh', { k: saya, kol: 0 });
+} else if (KOTAK) {
+  $('papan').className = 'kotak';
+  for (let i = 0; i < 121; i++) {
+    const d = document.createElement(adalahGaris(i) ? 'button' : SEMUA_KOTAK.includes(i) ? 'div' : 'i');
+    if (adalahGaris(i)) {
+      d.type = 'button';
+      d.setAttribute('aria-label', `Garis baris ${Math.floor(i / 11) + 1}, kolom ${i % 11 + 1}`);
+      d.onclick = () => siar('jatuh', { k: saya, kol: i });
+    }
+    $('papan').append(d);
+  }
+} else for (let i = 0; i < 42; i++) {
+  const d = document.createElement('button');
+  d.type = 'button';
+  d.setAttribute('aria-label', `Kolom ${i % 7 + 1}, baris ${Math.floor(i / 7) + 1}`);
+  d.onclick = () => siar('jatuh', { k: saya, kol: i % 7 });
+  $('papan').append(d);
+}
+$('lagi').onclick = () => siar('lagi', { k: saya, id: S.id });
+$('wa').href = 'https://wa.me/?text=' + encodeURIComponent(`Lawan aku main ${judul}! ${link}`);
+$('bagi').onclick = async () => {
+  try {
+    if (navigator.share) await navigator.share({ text: `Lawan aku main ${judul}!`, url: link });
+    else { await navigator.clipboard.writeText(link); $('bagi').textContent = 'Tautan disalin'; }
+  } catch {}
+};
+function masuk(n) {
+  nama = n;
+  $('awal').hidden = true; $('ruang').hidden = false;
+  const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, storageKey: 'tamu-main' } });
+  ch = db.channel((KOTAK ? 'kotak:' : ULAR ? 'ular:' : 'empat:') + kode, { config: { presence: { key: saya }, broadcast: { self: true } } });
+  ch.on('presence', { event: 'sync' }, sinkron)
+    .on('broadcast', { event: 'jatuh' }, ({ payload }) => jatuh(payload))
+    .on('broadcast', { event: 'papan' }, ({ payload }) => { if (!tuan()) { S = payload; gambar(); } })
+    .on('broadcast', { event: 'lagi' }, ({ payload }) => {
+      if (tuan() && S && S.id === payload.id && S.w !== null && S.p.includes(payload.k)) { S = baru(S.p, S.n + 1); siar('papan', S); gambar(); }
+    })
+    .subscribe(s => {
+      if (s === 'SUBSCRIBED') lacak();
+      if (s === 'CHANNEL_ERROR') $('info').textContent = 'Sambungan gagal. Muat ulang halaman.';
+    });
+}
+$('awal').onsubmit = e => { e.preventDefault(); const n = $('nama').value.trim(); if (n) masuk(n); };
+const dariApp = new URLSearchParams(location.search).get('nama');
+if (dariApp) masuk(dariApp.slice(0, 20));
+</script>
+</body>
+</html>

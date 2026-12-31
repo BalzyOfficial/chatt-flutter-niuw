@@ -1,0 +1,13 @@
+<!-- Supabase > Authentication > Emails > Confirm signup. Subject: Kode verifikasi Obrol -->
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#f0f2f5;padding:32px 12px;font-family:Arial,sans-serif">
+<tr><td align="center">
+<table width="100%" cellpadding="0" cellspacing="0" style="max-width:440px;background:#ffffff;border-radius:16px;overflow:hidden;color:#111b21">
+<tr><td align="center" style="background:#008069;color:#ffffff;padding:28px;font-size:28px;font-weight:bold">Obrol</td></tr>
+<tr><td align="center" style="padding:28px">
+<h2 style="margin:0 0 8px">Verifikasi email kamu</h2>
+<p style="margin:0 0 20px;line-height:1.5">Masukkan kode ini di aplikasi:</p>
+<div style="background:#d9fdd3;border-radius:12px;padding:16px;font-size:32px;font-weight:bold;letter-spacing:6px">{{ .Token }}</div>
+<p style="margin:24px 0"><a href="{{ .ConfirmationURL }}" style="display:inline-block;background:#00a884;color:#ffffff;text-decoration:none;padding:14px 28px;border-radius:24px;font-weight:bold">Verifikasi lewat tautan</a></p>
+<p style="margin:0;font-size:12px;color:#667781">Abaikan email ini kalau kamu tidak mendaftar.</p>
+</td></tr></table>
+</td></tr></table>

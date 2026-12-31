@@ -3,7 +3,6 @@ name: APK Flutter
 on:
   workflow_dispatch:
   push:
-    paths: ['**.zip', 'ubahan/**', '.github/workflows/*.yml']
 
 permissions:
   contents: read
@@ -17,18 +16,16 @@ jobs:
       - name: Ekstrak source otomatis
         run: |
           shopt -s nullglob
+          # source ada di repo; kalau ada zip yang diupload, zip itu yang di-build
+          dir=.
           zips=(*.zip)
           if [ ${#zips[@]} -gt 0 ]; then
-            zip=$(ls -t -- "${zips[@]}" | head -n1)
             [ ${#zips[@]} -eq 1 ] || { echo "::error::Sisakan satu file zip saja di repo"; exit 1; }
             mkdir _ekstrak
-            unzip -q "$zip" -d _ekstrak
-            # ubahan/ hanya berlaku untuk zip lama ini; zip baru otomatis mengabaikannya
-            if [ "$(git hash-object "$zip")" = 2e112e6892683708f418a500526b5fc44091acfb ]; then
-              cp -r ubahan/. _ekstrak/
-            fi
+            unzip -q "${zips[0]}" -d _ekstrak
+            dir=_ekstrak
           fi
-          skrip=$(find . -path '*/flutter/tool/siapkan.py' -not -path './ubahan/*' -print -quit)
+          skrip=$(find "$dir" -path '*/flutter/tool/siapkan.py' -print -quit)
           [ -n "$skrip" ] || { echo "::error::Folder flutter/ tidak ditemukan. Upload obrol-flutter.zip"; exit 1; }
           echo "SRC=$(realpath "$(dirname "$skrip")/../..")" >> "$GITHUB_ENV"
 

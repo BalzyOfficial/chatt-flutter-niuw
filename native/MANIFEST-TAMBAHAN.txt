@@ -1,0 +1,12 @@
+Tambahkan ke AndroidManifest.xml:
+
+1) Di luar <application>:
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+<uses-permission android:name="android.permission.WAKE_LOCK" />
+<uses-permission android:name="android.permission.READ_CONTACTS" />
+
+2) Di dalam <application>:
+<service android:name=".ScreenService" android:exported="false" android:foregroundServiceType="mediaProjection" />
+
+Salin juga ScreenService.java ke folder yang sama dengan CallService.java.
