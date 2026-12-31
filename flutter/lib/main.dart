@@ -16,10 +16,13 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'auth_ui.dart';
 import 'chat_ui.dart';
 import 'data.dart';
+import 'look.dart';
 import 'media_ui.dart';
 import 'native_ui.dart';
+import 'people_ui.dart';
 import 'search_ui.dart';
 import 'shim.dart';
+import 'ui.dart';
 
 // Web tertanam di APK (android assets), disajikan lewat https lokal.
 const home = 'https://appassets.androidplatform.net/index.html';
@@ -29,13 +32,17 @@ final navigator = GlobalKey<NavigatorState>();
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initSupabase();
-  runApp(MaterialApp(
-      title: 'Obrol',
-      navigatorKey: navigator,
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: green),
-      darkTheme: ThemeData(colorSchemeSeed: green, brightness: Brightness.dark),
-      home: const Gate()));
+  await loadLook();
+  runApp(ValueListenableBuilder<Look>(
+      valueListenable: look,
+      builder: (_, l, __) => MaterialApp(
+          title: 'Obrol',
+          navigatorKey: navigator,
+          debugShowCheckedModeBanner: false,
+          themeMode: l.mode,
+          theme: ThemeData(colorSchemeSeed: l.palette.$2),
+          darkTheme: ThemeData(colorSchemeSeed: l.palette.$2, brightness: Brightness.dark),
+          home: const Gate())));
 }
 
 /// Layar masuk atau aplikasi, mengikuti sesi Supabase.
@@ -93,7 +100,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   bool forceWeb = false;
   String? chat;
   int? jumpTo;
+  int opened = 0;
   int tab = 0;
+  bool lookImported = false;
   Timer? timer;
 
   Future<void> refresh() async {
@@ -105,17 +114,24 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(toast)));
     }
     if (state['page'] == 'web' && next['page'] == 'home') data.reloadSoon();
-    // panggilan tidak boleh tertutup foto, video, atau pencarian
-    if (next['call'] == true && state['call'] != true) navigator.currentState?.popUntil((r) => r.isFirst);
+    // panggilan, kunci PIN, dan dialog web tidak boleh tertutup halaman Flutter
+    if (!forceWeb &&
+        ((next['call'] == true && state['call'] != true) || (next['page'] == 'web' && state['page'] == 'home'))) {
+      navigator.currentState?.popUntil((r) => r.isFirst);
+    }
     // web membuka chat sendiri (notifikasi diketuk): tampilkan di layar baru
     final room = next['room'] as String? ?? '';
-    final opened = !forceWeb && next['page'] == 'home' && room.isNotEmpty && room != state['room'] && room != chat;
+    final fromWeb = !forceWeb && next['page'] == 'home' && room.isNotEmpty && room != state['room'] && room != chat;
     setState(() {
       state = next;
       last = raw;
     });
-    if (opened) {
-      navigator.currentState?.popUntil((r) => r.isFirst);
+    if (next['page'] == 'home' && !lookImported) {
+      lookImported = true;
+      final old = await call("return localStorage.getItem('look')");
+      if (old is String) await importWebLook(old);
+    }
+    if (fromWeb) {
       openChat(room);
       leaveWebRoom();
     }
@@ -130,9 +146,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   void openChat(String id, [int? jump]) {
+    navigator.currentState?.popUntil((r) => r.isFirst);
     setState(() {
       chat = id;
       jumpTo = jump;
+      opened++;
     });
     clearNotif(id);
   }
@@ -188,10 +206,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               ],
             ));
     if (answer == null || !mounted) return;
-    if (answer == ':grup') {
-      setState(() => forceWeb = true);
-      return run('newGroup()');
-    }
+    if (answer == ':grup') return push<void>(context, NewGroupPage(data, nav));
     final name = answer.trim().toLowerCase();
     if (name.isEmpty) return;
     String? id;
@@ -212,6 +227,15 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (result is String) openChat(result);
     if (result is Map) openChat(data.partner(result.cast<String, dynamic>()), result['id'] as int);
   }
+
+  /// Tampilkan web lalu jalankan [js] di sana (fitur yang belum pindah).
+  Future<void> showWeb(String js) async {
+    navigator.currentState?.popUntil((r) => r.isFirst);
+    setState(() => forceWeb = true);
+    await run(js);
+  }
+
+  late final Nav nav = Nav(openChat: openChat, openWeb: openWeb, run: run, showWeb: showWeb, call: call);
 
   void selectTab(int i) {
     setState(() => tab = i);
@@ -406,26 +430,25 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               child: Offstage(
                 offstage: forceWeb || state['page'] == 'web',
                 child: ListenableBuilder(
-                  listenable: data,
+                  listenable: Listenable.merge([data, look]),
                   builder: (_, __) => chat == null
                       ? Home(
                           data: data,
                           web: state,
                           tab: tab,
                           onTab: selectTab,
-                          openChat: openChat,
+                          nav: nav,
                           search: search,
                           newChat: newChat,
-                          run: run,
-                          call: call,
                           showWeb: () => setState(() => forceWeb = true),
                           logout: logout)
                       : Chat(
-                          key: ValueKey(chat),
+                          key: ValueKey('$chat#$opened'),
                           data: data,
                           id: chat!,
                           jumpTo: jumpTo,
                           openChat: openChat,
+                          info: () => push<void>(context, ProfilePage(data, chat!, nav)),
                           close: closeChat,
                           openWeb: ([String? button]) => openWeb(chat!, button),
                           run: run,

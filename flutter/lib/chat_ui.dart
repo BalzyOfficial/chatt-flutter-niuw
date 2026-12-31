@@ -13,6 +13,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'data.dart';
+import 'look.dart';
 import 'media_ui.dart';
 import 'native_ui.dart';
 import 'search_ui.dart';
@@ -84,7 +85,8 @@ class _VoiceState extends State<Voice> {
 
 /// Teks pesan dengan tautan yang bisa diketuk dan @nama berwarna di grup.
 class LinkText extends StatefulWidget {
-  const LinkText(this.text, {super.key, this.mentions = false});
+  const LinkText(this.text, {super.key, this.mentions = false, this.size = 15.5});
+  final double size;
   final String text;
   final bool mentions;
 
@@ -130,7 +132,7 @@ class _LinkTextState extends State<LinkText> {
       spans.add(TextSpan(text: s));
       return '';
     });
-    return Text.rich(TextSpan(children: spans), style: const TextStyle(fontSize: 15.5));
+    return Text.rich(TextSpan(children: spans), style: TextStyle(fontSize: widget.size));
   }
 }
 
@@ -176,6 +178,7 @@ class Chat extends StatefulWidget {
     required this.openWeb,
     required this.run,
     required this.call,
+    required this.info,
     this.jumpTo,
   });
   final Data data;
@@ -187,6 +190,9 @@ class Chat extends StatefulWidget {
   final void Function([String? button]) openWeb;
   final void Function(String js) run;
   final CallJs call;
+
+  /// Buka info kontak atau grup.
+  final VoidCallback info;
 
   /// Pesan yang langsung ditampilkan (hasil pencarian dari beranda).
   final int? jumpTo;
@@ -563,7 +569,7 @@ class _ChatState extends State<Chat> with WidgetsBindingObserver {
     }
     switch (type) {
       case 'text':
-        return LinkText(body, mentions: m['group_id'] != null);
+        return LinkText(body, mentions: m['group_id'] != null, size: look.value.size);
       case 'image':
         return ClipRRect(
             borderRadius: BorderRadius.circular(8),
@@ -609,9 +615,9 @@ class _ChatState extends State<Chat> with WidgetsBindingObserver {
           padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
           decoration: BoxDecoration(
               color: Colors.grey.withValues(alpha: .18),
-              border: const Border(left: BorderSide(color: green, width: 4))),
+              border: Border(left: BorderSide(color: green, width: 4))),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            Text(data.name(q['sender'] as String), style: const TextStyle(color: green, fontSize: 12)),
+            Text(data.name(q['sender'] as String), style: TextStyle(color: green, fontSize: 12)),
             Text(label(data, q), maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
           ]),
         ),
@@ -670,13 +676,13 @@ class _ChatState extends State<Chat> with WidgetsBindingObserver {
           color: sticker && quoted == null
               ? Colors.transparent
               : mine
-                  ? (dark ? const Color(0xFF005C4B) : const Color(0xFFD9FDD3))
+                  ? (dark ? look.value.palette.$4 : look.value.palette.$3)
                   : colors.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(10)),
       child: IntrinsicWidth(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (group && !mine)
-            Text(data.name(m['sender'] as String), style: const TextStyle(color: green, fontSize: 12)),
+            Text(data.name(m['sender'] as String), style: TextStyle(color: green, fontSize: 12)),
           if (alive && m['forwarded'] == true)
             const Text('↪ Diteruskan', style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: Colors.grey)),
           if (quoted != null && !data.hidden.contains(quoted['id'])) quote(quoted),
@@ -749,7 +755,7 @@ class _ChatState extends State<Chat> with WidgetsBindingObserver {
             ? const SizedBox.shrink()
             : Center(
                 child: loadingOld
-                    ? const Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(color: green))
+                    ? Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(color: green))
                     : TextButton(onPressed: loadOlder, child: const Text('Lihat pesan lama'))));
 
     return CustomScrollView(
@@ -768,7 +774,7 @@ class _ChatState extends State<Chat> with WidgetsBindingObserver {
         color: Theme.of(context).colorScheme.surfaceContainer,
         padding: const EdgeInsets.only(left: 12),
         child: Row(children: [
-          const Icon(Icons.reply, color: green),
+          Icon(Icons.reply, color: green),
           const SizedBox(width: 8),
           Expanded(
               child: Text('${data.name(m['sender'] as String)}: ${label(data, m)}',
@@ -858,11 +864,14 @@ class _ChatState extends State<Chat> with WidgetsBindingObserver {
       appBar: AppBar(
         leading: BackButton(onPressed: widget.close),
         titleSpacing: 0,
-        title: Row(children: [
-          chatAvatar(data, widget.id),
-          const SizedBox(width: 10),
-          Expanded(child: Text(title, overflow: TextOverflow.ellipsis)),
-        ]),
+        title: InkWell(
+          onTap: widget.info,
+          child: Row(children: [
+            chatAvatar(data, widget.id),
+            const SizedBox(width: 10),
+            Expanded(child: Text(title, overflow: TextOverflow.ellipsis)),
+          ]),
+        ),
         actions: [
           IconButton(tooltip: 'Cari', icon: const Icon(Icons.search), onPressed: search),
           IconButton(icon: const Icon(Icons.videocam_outlined), onPressed: () => widget.openWeb('video')),
@@ -879,8 +888,8 @@ class _ChatState extends State<Chat> with WidgetsBindingObserver {
                   onPressed: () => setState(() => anchor = null),
                   child: const Icon(Icons.keyboard_double_arrow_down))),
       body: Column(children: [
-        Expanded(child: messages(items)),
-        if (sending > 0) const LinearProgressIndicator(color: green, minHeight: 2),
+        Expanded(child: wallpaper(context, messages(items))),
+        if (sending > 0) LinearProgressIndicator(color: green, minHeight: 2),
         if (reply != null) replyBar(reply!),
         composer(),
         if (stickers)

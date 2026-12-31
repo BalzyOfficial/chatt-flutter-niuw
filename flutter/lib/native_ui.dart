@@ -5,7 +5,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'data.dart';
-import 'media_ui.dart';
+import 'look.dart';
+import 'people_ui.dart';
+import 'settings_ui.dart';
+import 'ui.dart';
+import 'updates_ui.dart';
 
 /// Potret keadaan web; dibaca berkala oleh Flutter.
 const snapshotJs = r'''
@@ -34,7 +38,7 @@ const snapshotJs = r'''
 })()
 ''';
 
-const green = Color(0xFF00A884);
+Color get green => look.value.palette.$2;
 const tabs = ['list', 'stories', 'calls', 'contacts'];
 
 Widget avatar(String name, [String photo = '', int ring = 0]) {
@@ -110,11 +114,9 @@ class Home extends StatefulWidget {
     required this.web,
     required this.tab,
     required this.onTab,
-    required this.openChat,
+    required this.nav,
     required this.search,
     required this.newChat,
-    required this.run,
-    required this.call,
     required this.showWeb,
     required this.logout,
   });
@@ -122,10 +124,8 @@ class Home extends StatefulWidget {
   final Map web;
   final int tab;
   final void Function(int) onTab;
-  final void Function(String id) openChat;
+  final Nav nav;
   final VoidCallback search, newChat, showWeb, logout;
-  final void Function(String js) run;
-  final CallJs call;
 
   @override
   State<Home> createState() => _HomeState();
@@ -133,79 +133,127 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   bool archived = false;
+  String filter = 'semua';
 
   Data get data => widget.data;
 
-  Future<void> story(Json r) async {
-    final items = await widget.call(r'''
-      const { data } = await db.from('stories').select().gt('created_at', new Date(Date.now() - 864e5).toISOString()).order('id');
-      const list = (data || []).filter(s => names[s.user_id] === title);
-      if (list.some(s => s.type !== 'image')) return [];
-      return Promise.all(list.map(async s => ({ url: await sign(s.path), caption: s.caption })));
-    ''', {'title': r['title']});
-    if (!mounted) return;
-    if (items is List && items.isNotEmpty && items.every((i) => i['url'] != null)) {
-      await Navigator.push(context, MaterialPageRoute(builder: (_) => StatusViewer(r['title'] as String, items)));
-    } else {
-      widget.run("document.getElementById('stories').querySelectorAll('.row')[${r['i']}]?.click()");
-    }
+  Future<void> chatMenu(ChatItem c) async {
+    final choice = await showModalBottomSheet<String>(
+        context: context,
+        builder: (s) => SafeArea(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                ListTile(title: Text(c.title, style: const TextStyle(fontWeight: FontWeight.bold))),
+                for (final (key, title) in [
+                  ('mute', data.isMuted(c.id) ? 'Bunyikan notifikasi' : 'Bisukan notifikasi'),
+                  ('pin', c.pinned ? 'Lepas sematan' : 'Sematkan chat'),
+                  ('archive', c.archived ? 'Keluarkan dari arsip' : 'Arsipkan chat'),
+                  ('info', data.isGroup(c.id) ? 'Info grup' : 'Info kontak'),
+                ])
+                  ListTile(title: Text(title), onTap: () => Navigator.pop(s, key)),
+              ]),
+            ));
+    if (choice == null || !mounted) return;
+    if (choice == 'mute') return muteMenu(context, data, c.id, widget.nav);
+    if (choice == 'info') return push<void>(context, ProfilePage(data, c.id, widget.nav));
+    await guard(context, () async {
+      await data.setPref(c.id, choice == 'pin' ? {'pinned': !c.pinned} : {'archived': !c.archived, 'pinned': false});
+      await widget.nav.run("typeof prefs !== 'undefined' && prefs.set('${c.id}', ${jsonEncode(data.prefs[c.id])})");
+    });
   }
 
-  Future<void> addStory() async {
-    final b64 = await pickPhoto(context);
-    if (b64 == null) return;
-    await widget.call(r'''
-      const path = await put('story', new File([await __foto(b64)], 'status.jpg', { type: 'image/jpeg' }));
-      if (!path) return;
-      const { error } = await db.from('stories').insert({ path, type: 'image', caption: '' });
-      toast(error ? error.message : 'Status terkirim.', !!error);
-    ''', {'b64': b64});
+  Widget subtitle(ChatItem c) {
+    final m = c.last;
+    if (m == null) return const Text('Belum ada pesan', maxLines: 1);
+    final mine = m['sender'] == data.me;
+    final group = m['group_id'] != null;
+    final type = m['type'] as String;
+    final ticks = mine && type != 'system' && type != 'call' && c.id != data.me;
+    final read = group ? data.allRead(m) : m['read_at'] != null;
+    final who = group && type != 'system' && !mine ? '${data.name(m['sender'] as String)}: ' : '';
+    return Row(children: [
+      if (ticks) ...[
+        Icon(read ? Icons.done_all : Icons.done, size: 16, color: read ? Colors.lightBlue : Colors.grey),
+        const SizedBox(width: 3),
+      ],
+      Expanded(child: Text('$who${label(data, m)}', maxLines: 1, overflow: TextOverflow.ellipsis)),
+    ]);
   }
 
   Widget chatRow(ChatItem c) {
     final m = c.last;
     final seen = data.stories[c.id];
+    final story = data.storyList.where((s) => s['user_id'] == c.id).toList();
     return ListTile(
       key: ValueKey(c.id),
-      leading: chatAvatar(data, c.id, seen == null || c.id == data.me ? 0 : (seen ? 1 : 2)),
+      leading: GestureDetector(
+        onTap: () {
+          if (story.isNotEmpty && c.id != data.me) {
+            final first = story.indexWhere((s) => !data.viewed.contains(s['id']));
+            push<void>(context, StoryViewer(data, story, first < 0 ? 0 : first));
+          } else {
+            push<void>(context, ProfilePage(data, c.id, widget.nav));
+          }
+        },
+        child: chatAvatar(data, c.id, seen == null || c.id == data.me ? 0 : (seen ? 1 : 2)),
+      ),
       title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(m == null ? 'Belum ada pesan' : label(data, m), maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: subtitle(c),
       trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
         if (m != null) Text(stamp(m['created_at'] as String), style: const TextStyle(fontSize: 11)),
         Row(mainAxisSize: MainAxisSize.min, children: [
           if (c.muted) const Icon(Icons.volume_off, size: 16),
           if (c.pinned) const Icon(Icons.push_pin, size: 16),
-          if (c.unread > 0) Badge(label: Text(c.unread > 99 ? '99+' : '${c.unread}'), backgroundColor: green),
+          if (c.unread > 0)
+            Badge(label: Text(c.unread > 99 ? '99+' : '${c.unread}'), backgroundColor: c.muted ? Colors.grey : green),
         ]),
       ]),
-      onTap: () => widget.openChat(c.id),
+      onTap: () => widget.nav.openChat(c.id),
+      onLongPress: () => chatMenu(c),
     );
   }
 
   Widget chatList() {
-    if (data.loading) return const Center(child: CircularProgressIndicator(color: green));
+    if (data.loading) return Center(child: CircularProgressIndicator(color: green));
     final all = data.chats();
     final hidden = all.where((c) => c.archived).length;
-    final shown = all.where((c) => c.archived == (archived && hidden > 0)).toList();
+    final shown = all
+        .where((c) => c.archived == (archived && hidden > 0))
+        .where((c) => switch (filter) {
+              'pribadi' => !data.isGroup(c.id),
+              'grup' => data.isGroup(c.id),
+              'belum' => c.unread > 0,
+              _ => true,
+            })
+        .toList();
     return RefreshIndicator(
       onRefresh: data.reload,
       child: ListView(children: [
-        if (data.error != null)
-          ListTile(leading: const Icon(Icons.cloud_off), title: Text(data.error!), onTap: data.reload),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            for (final (key, title) in const [('semua', 'Semua'), ('pribadi', 'Pribadi'), ('grup', 'Grup'), ('belum', 'Belum dibaca')])
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(label: Text(title), selected: filter == key, onSelected: (_) => setState(() => filter = key)),
+              ),
+          ]),
+        ),
+        if (data.error != null) ListTile(leading: const Icon(Icons.cloud_off), title: Text(data.error!), onTap: data.reload),
         if (hidden > 0)
           ListTile(
               leading: Icon(archived ? Icons.arrow_back : Icons.archive_outlined, color: green),
               title: Text(archived ? 'Kembali ke chat' : 'Diarsipkan ($hidden)'),
               onTap: () => setState(() => archived = !archived)),
-        if (shown.isEmpty)
-          const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('Belum ada chat'))),
+        if (shown.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('Belum ada chat'))),
         for (final c in shown) chatRow(c),
       ]),
     );
   }
 
-  Widget webList(String tab) {
-    if (widget.web['tab'] != tab) return const Center(child: CircularProgressIndicator(color: green));
+  /// Riwayat panggilan masih dibaca dari web sampai tahap panggilan.
+  Widget callList() {
+    if (widget.web['tab'] != 'calls') return Center(child: CircularProgressIndicator(color: green));
     final rows = widget.web['rows'] as List;
     if (rows.isEmpty) return const Center(child: Text('Belum ada isi'));
     return ListView.builder(
@@ -213,18 +261,18 @@ class _HomeState extends State<Home> {
         itemBuilder: (_, n) {
           final r = rows[n] as Map<String, dynamic>;
           return ListTile(
-            leading: avatar(r['title'] as String, r['photo'] as String, r['ring'] as int),
+            leading: avatar(r['title'] as String, r['photo'] as String),
             title: Text(r['title'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(r['sub'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
-            trailing: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Text(r['time'] as String, style: const TextStyle(fontSize: 11)),
-              if ((r['badge'] as String).isNotEmpty) Badge(label: Text(r['badge'] as String), backgroundColor: green),
-            ]),
-            onTap: () => tab == 'stories'
-                ? story(r)
-                : widget.run("document.getElementById('$tab').querySelectorAll('.row')[${r['i']}]?.click()"),
+            onTap: () => widget.nav.run("document.getElementById('calls').querySelectorAll('.row')[${r['i']}]?.click()"),
           );
         });
+  }
+
+  void swipe(DragEndDetails d) {
+    final v = d.primaryVelocity ?? 0;
+    final next = widget.tab + (v < 0 ? 1 : -1);
+    if (v.abs() > 300 && next >= 0 && next < tabs.length) widget.onTab(next);
   }
 
   @override
@@ -232,29 +280,32 @@ class _HomeState extends State<Home> {
     final tab = tabs[widget.tab];
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Obrol', style: TextStyle(color: green, fontWeight: FontWeight.bold)),
+        title: Text('Obrol', style: TextStyle(color: green, fontWeight: FontWeight.bold)),
         actions: [
           IconButton(tooltip: 'Cari', icon: const Icon(Icons.search), onPressed: widget.search),
           IconButton(
               tooltip: 'Pengaturan',
               icon: const Icon(Icons.settings_outlined),
-              onPressed: () => Navigator.push(context,
-                  MaterialPageRoute(builder: (_) => Settings(data.username, widget.run, widget.showWeb, widget.logout)))),
-          IconButton(tooltip: 'Tampilan lengkap', icon: const Icon(Icons.more_vert), onPressed: widget.showWeb),
+              onPressed: () => push<void>(context, SettingsPage(data, widget.nav, widget.logout))),
+          IconButton(
+              tooltip: 'Menu lainnya',
+              icon: const Icon(Icons.more_vert),
+              onPressed: () => homeMenu(context, data, widget.nav, widget.showWeb)),
         ],
       ),
-      body: tab == 'list' ? chatList() : webList(tab),
-      floatingActionButton: tab == 'stories'
+      body: GestureDetector(
+        onHorizontalDragEnd: swipe,
+        child: switch (tab) {
+          'list' => chatList(),
+          'stories' => UpdatesTab(data),
+          'contacts' => ContactsTab(data, widget.nav),
+          _ => callList(),
+        },
+      ),
+      floatingActionButton: tab == 'list'
           ? FloatingActionButton(
-              backgroundColor: green,
-              onPressed: addStory,
-              child: const Icon(Icons.add_a_photo, color: Colors.white))
-          : tab == 'list'
-              ? FloatingActionButton(
-                  backgroundColor: green,
-                  onPressed: widget.newChat,
-                  child: const Icon(Icons.chat, color: Colors.white))
-              : null,
+              backgroundColor: green, onPressed: widget.newChat, child: Icon(Icons.chat, color: Colors.white))
+          : null,
       bottomNavigationBar: NavigationBar(
         selectedIndex: widget.tab,
         onDestinationSelected: widget.onTab,

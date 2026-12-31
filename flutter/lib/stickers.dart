@@ -119,7 +119,7 @@ class _StickerPanelState extends State<StickerPanel> {
       child: CustomScrollView(slivers: [
         title('Stiker kamu (tahan untuk hapus)'),
         grid([
-          cell(const Icon(Icons.add_circle_outline, size: 36, color: green), create),
+          cell(Icon(Icons.add_circle_outline, size: 36, color: green), create),
           for (final path in own)
             cell(storedImage(widget.data, path, 60), () => widget.onPickOwn(path), () => remove(path)),
         ]),

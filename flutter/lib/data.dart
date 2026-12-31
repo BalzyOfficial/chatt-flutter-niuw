@@ -70,6 +70,13 @@ class Data extends ChangeNotifier {
   final Set<int> hidden = {}, starred = {};
   final Set<String> allLoaded = {}; // chat yang pesan lamanya sudah habis
   final Map<String, bool> stories = {}; // user_id -> sudah dilihat semua
+  List<Json> storyList = []; // status 24 jam terakhir, lama ke baru
+  final Set<int> viewed = {};
+  final Map<String, List<Json>> members = {}; // group_id -> baris group_members
+  final Map<String, Map<String, int>> reads = {}; // group_id -> user_id -> pesan terakhir dibaca
+  final Set<String> blocked = {}, online = {};
+  bool showSeen = true;
+  RealtimeChannel? _presence;
   final Map<String, Future<String>> _urls = {};
   RealtimeChannel? _channel;
   Timer? _debounce;
@@ -118,6 +125,16 @@ class Data extends ChangeNotifier {
         .subscribe((status, _) {
       if (status == RealtimeSubscribeStatus.subscribed) reloadSoon();
     });
+    final presence = _presence = sb.channel('online', opts: RealtimeChannelConfig(private: true, key: me));
+    presence.onPresenceSync((_) {
+      online
+        ..clear()
+        ..addAll(presence.presenceState().map((p) => p.key));
+      _changed();
+    }).subscribe((status, _) {
+      if (status == RealtimeSubscribeStatus.subscribed) _share();
+    });
+    _loadPrivacy();
     reload();
   }
 
@@ -134,11 +151,13 @@ class Data extends ChangeNotifier {
         sb.from('groups').select(),
         sb.from('contacts').select(),
         sb.from('chat_prefs').select(),
-        sb.from('group_reads').select().eq('user_id', me),
+        sb.from('group_reads').select(),
         sb.from('hidden_messages').select('message_id'),
-        sb.from('stories').select('id, user_id').gt('created_at', since),
+        sb.from('stories').select().gt('created_at', since).order('id', ascending: true),
         sb.from('story_views').select('story_id').eq('user_id', me),
         sb.from('starred_messages').select('message_id'),
+        sb.from('group_members').select(),
+        sb.from('blocks').select('blocked').eq('blocker', me),
       ]);
       List<Json> rows(int i) => List<Json>.from(r[i] as List);
       final list = rows(0);
@@ -159,21 +178,31 @@ class Data extends ChangeNotifier {
       prefs
         ..clear()
         ..addEntries(rows(3).map((c) => MapEntry(c['chat'] as String, c)));
-      groupRead
+      reads.clear();
+      groupRead.clear();
+      for (final r in rows(4)) {
+        final g = r['group_id'] as String;
+        (reads[g] ??= {})[r['user_id'] as String] = r['last_read_id'] as int;
+        if (r['user_id'] == me) groupRead[g] = r['last_read_id'] as int;
+      }
+      members.clear();
+      for (final r in rows(9)) {
+        (members[r['group_id'] as String] ??= []).add(r);
+      }
+      blocked
         ..clear()
-        ..addEntries(rows(4).map((c) => MapEntry(c['group_id'] as String, c['last_read_id'] as int)));
+        ..addAll(rows(10).map((b) => b['blocked'] as String));
       hidden
         ..clear()
         ..addAll(rows(5).map((h) => h['message_id'] as int));
       starred
         ..clear()
         ..addAll(rows(8).map((s) => s['message_id'] as int));
-      final seen = rows(7).map((v) => v['story_id']).toSet();
-      stories.clear();
-      for (final s in rows(6)) {
-        final id = s['user_id'] as String;
-        stories[id] = (stories[id] ?? true) && seen.contains(s['id']);
-      }
+      viewed
+        ..clear()
+        ..addAll(rows(7).map((v) => v['story_id'] as int));
+      storyList = rows(6);
+      _rings();
       for (final m in list) {
         messages[m['id'] as int] = m;
       }
@@ -182,6 +211,10 @@ class Data extends ChangeNotifier {
       await _loadProfiles({
         for (final m in messages.values) ...[m['sender'] as String, partner(m)],
         ...contacts.keys,
+        ...blocked,
+        for (final g in members.values) ...g.map((r) => r['user_id'] as String),
+        for (final st in storyList) st['user_id'] as String,
+        me,
       }, refresh: true);
       error = null;
     } catch (e) {
@@ -203,6 +236,11 @@ class Data extends ChangeNotifier {
 
   Future<void> _put(Json m) async {
     if (m['id'] == null) return;
+    // media sekali lihat milikku sudah dibuka: hapus berkasnya
+    if (m['view_once'] == true && m['sender'] == me && m['viewed_at'] != null &&
+        messages[m['id']]?['viewed_at'] == null) {
+      sb.storage.from('media').remove([m['body'] as String]).then<void>((_) {}, onError: (_) {});
+    }
     messages[m['id'] as int] = m;
     try {
       if (m['group_id'] != null && !groups.containsKey(m['group_id'])) {
@@ -467,6 +505,200 @@ class Data extends ChangeNotifier {
     return found;
   }
 
+  void _rings() {
+    stories.clear();
+    for (final s in storyList) {
+      final id = s['user_id'] as String;
+      stories[id] = (stories[id] ?? true) && viewed.contains(s['id']);
+    }
+  }
+
+  /* ---------- Online dan terakhir dilihat ---------- */
+  Future<void> _loadPrivacy() async {
+    try {
+      final row = await sb.from('last_seen').select().eq('user_id', me).maybeSingle();
+      showSeen = row?['visible'] != false;
+      await sb.rpc('touch_seen');
+      await _share();
+    } catch (_) {}
+  }
+
+  Future<void> _share() async {
+    try {
+      if (showSeen) {
+        await _presence?.track({});
+      } else {
+        await _presence?.untrack();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> touchSeen() async {
+    try {
+      await sb.rpc('touch_seen');
+    } catch (_) {}
+  }
+
+  Future<void> setShowSeen(bool value) async {
+    await sb.rpc('touch_seen', params: {'show': value});
+    showSeen = value;
+    await _share();
+    _changed();
+  }
+
+  Future<DateTime?> lastSeen(String id) async {
+    final row = await sb.from('last_seen').select().eq('user_id', id).maybeSingle();
+    return DateTime.tryParse(row?['seen_at'] as String? ?? '')?.toLocal();
+  }
+
+  /* ---------- Grup, kontak, blokir, pengaturan chat ---------- */
+  bool isGroup(String id) => groups.containsKey(id);
+
+  bool isAdmin(String gid) => members[gid]?.any((m) => m['user_id'] == me && m['admin'] == true) ?? false;
+
+  Future<void> groupAction(String fn, Json params) async {
+    try {
+      await sb.rpc(fn, params: params);
+    } on PostgrestException catch (e) {
+      throw e.message;
+    }
+    await reload();
+  }
+
+  Future<String> createGroup(String name, List<String> usernames) async {
+    final String id;
+    try {
+      id = await sb.rpc('create_group', params: {'gname': name, 'unames': usernames}) as String;
+    } on PostgrestException catch (e) {
+      throw e.message;
+    }
+    await reload();
+    return id;
+  }
+
+  /// Anggota yang sudah membaca pesan grup [m] (selain pengirimnya).
+  List<String> readers(Json m) => [
+        for (final e in (reads[m['group_id']] ?? const <String, int>{}).entries)
+          if (e.key != m['sender'] && e.value >= (m['id'] as int)) e.key
+      ];
+
+  bool allRead(Json m) {
+    final at = DateTime.parse(m['created_at'] as String);
+    final others = (members[m['group_id']] ?? const <Json>[]).where((x) =>
+        x['user_id'] != m['sender'] && !DateTime.parse(x['joined_at'] as String).isAfter(at));
+    final seen = readers(m);
+    return others.isNotEmpty && others.every((x) => seen.contains(x['user_id']));
+  }
+
+  Future<void> setPref(String chat, Json change) async {
+    final next = <String, dynamic>{'pinned': false, 'archived': false, ...?prefs[chat], ...change, 'chat': chat, 'owner': me};
+    await sb.from('chat_prefs').upsert(next);
+    prefs[chat] = next;
+    _changed();
+  }
+
+  bool isMuted(String id) =>
+      DateTime.tryParse(prefs[id]?['muted_until'] as String? ?? '')?.isAfter(DateTime.now()) ?? false;
+
+  Future<void> saveContact(String id, String name, String phone) async {
+    final row = <String, dynamic>{'owner': me, 'contact_id': id, 'name': name, 'phone': phone};
+    await sb.from('contacts').upsert(row);
+    contacts[id] = row;
+    _changed();
+  }
+
+  Future<void> deleteContact(String id) async {
+    await sb.from('contacts').delete().eq('owner', me).eq('contact_id', id);
+    contacts.remove(id);
+    _changed();
+  }
+
+  Future<void> block(String id, bool on) async {
+    if (on) {
+      await sb.from('blocks').insert({'blocked': id});
+      blocked.add(id);
+    } else {
+      await sb.from('blocks').delete().eq('blocker', me).eq('blocked', id);
+      blocked.remove(id);
+    }
+    _changed();
+  }
+
+  Future<void> loadProfiles(Iterable<String> ids) => _loadProfiles(ids.toSet());
+
+  /// Id akun dari username (boleh akun sendiri: null).
+  Future<String?> findByUsername(String username) => findUser(username);
+
+  /* ---------- Profil ---------- */
+  Future<void> updateProfile(Json change) async {
+    await sb.from('profiles').update(change).eq('id', me);
+    profiles[me] = <String, dynamic>{...?profiles[me], ...change};
+    _changed();
+  }
+
+  Future<void> setAvatar(Uint8List bytes, String mime) async =>
+      updateProfile({'avatar': await _store('avatar', bytes, mime)});
+
+  Future<String> storeFile(String folder, Uint8List bytes, String mime) => _store(folder, bytes, mime);
+
+  Future<void> removeFile(String path) async {
+    try {
+      await sb.storage.from('media').remove([path]);
+    } catch (_) {}
+  }
+
+  /* ---------- Status ---------- */
+  Future<void> addStory(String type, String caption, [Uint8List? bytes, String mime = '']) async {
+    final path = bytes == null ? null : await _store('story', bytes, mime);
+    try {
+      await sb.from('stories').insert({'path': path, 'type': type, 'caption': caption});
+    } on PostgrestException catch (e) {
+      if (path != null) await removeFile(path);
+      throw 'Status belum bisa disimpan: ${e.message}';
+    }
+    await reload();
+  }
+
+  Future<void> deleteStory(Json story) async {
+    await sb.from('stories').delete().eq('id', story['id'] as int);
+    final path = story['path'] as String?;
+    if (path != null) await removeFile(path);
+    await reload();
+  }
+
+  Future<void> viewStory(Json story) async {
+    final id = story['id'] as int;
+    if (story['user_id'] == me || !viewed.add(id)) return;
+    _rings();
+    _changed();
+    try {
+      await sb.from('story_views').upsert({'story_id': id, 'user_id': me},
+          onConflict: 'story_id,user_id', ignoreDuplicates: true);
+    } catch (_) {}
+  }
+
+  /* ---------- Berbintang dan ekspor ---------- */
+  Future<List<Json>> starredMessages() async {
+    if (starred.isEmpty) return [];
+    final rows = await sb.from('messages').select().inFilter('id', starred.toList()).order('id', ascending: false);
+    final list = rows.where((m) => !hidden.contains(m['id']) && m['deleted_at'] == null).toList();
+    await _loadProfiles({for (final m in list) ...[m['sender'] as String, partner(m)]});
+    return list;
+  }
+
+  Future<String> exportChat(String id) async {
+    final rows = await _inChat(id).order('id', ascending: false).limit(1000);
+    await _loadProfiles({for (final m in rows) m['sender'] as String});
+    return rows.reversed
+        .where((m) => !hidden.contains(m['id']) && m['deleted_at'] == null && m['view_once'] != true)
+        .map((m) {
+      final at = DateTime.parse(m['created_at'] as String).toLocal();
+      final who = m['sender'] == me ? 'Saya' : name(m['sender'] as String);
+      return '[${at.day}/${at.month}/${at.year} ${at.hour}:${at.minute.toString().padLeft(2, '0')}] '
+          '$who: ${m['type'] == 'text' ? m['body'] : '<${m['type']}>'}';
+    }).join('\n');
+  }
+
   /// Stiker buatan sendiri: path di penyimpanan.
   Future<List<String>> ownStickers() async {
     final files = await sb.storage.from('media').list(path: '$me/sticker');
@@ -492,8 +724,9 @@ class Data extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _debounce?.cancel();
-    final c = _channel;
+    final c = _channel, o = _presence;
     if (c != null) sb.removeChannel(c);
+    if (o != null) sb.removeChannel(o);
     super.dispose();
   }
 }

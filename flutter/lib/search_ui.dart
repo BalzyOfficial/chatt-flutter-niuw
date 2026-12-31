@@ -81,7 +81,7 @@ class _SearchPageState extends State<SearchPage> {
               title: Text(c.title),
               onTap: () => Navigator.pop(context, c.id)),
         if (names.isNotEmpty) const Divider(),
-        if (busy) const LinearProgressIndicator(color: green),
+        if (busy) LinearProgressIndicator(color: green),
         if (failed) const ListTile(title: Text('Pencarian gagal. Periksa internet.')),
         if (found != null && found!.isEmpty) const ListTile(title: Text('Tidak ada pesan yang cocok.')),
         for (final m in found ?? const <Json>[])

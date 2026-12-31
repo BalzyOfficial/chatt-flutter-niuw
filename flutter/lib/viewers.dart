@@ -147,7 +147,7 @@ class _MediaViewerState extends State<MediaViewer> {
         child: failed
             ? const Text('Media tidak bisa dibuka', style: TextStyle(color: Colors.white))
             : url.isEmpty
-                ? const CircularProgressIndicator(color: green)
+                ? CircularProgressIndicator(color: green)
                 : isVideo
                     ? player(video!)
                     : InteractiveViewer(child: Image.network(url)),
